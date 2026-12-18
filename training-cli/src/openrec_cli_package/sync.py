@@ -1,6 +1,7 @@
 import sqlite3
 import httpx
 from openrec_cli_package.http import request_with_retry
+from typing import Callable
 
 FETCH_CURSOR = """
     SELECT last_sync_timestamp FROM sync_state WHERE project_id = ?;
@@ -20,12 +21,14 @@ UPSERT_CURSOR = """
 
 def get_cursor(conn: sqlite3.Connection, project_id: str) -> str | None:
     cursor = conn.execute(FETCH_CURSOR, (project_id,)).fetchone()
-    print(cursor)
     return cursor
 
-def run_sync(conn: sqlite3.Connection, client: httpx.Client, project_id: str, limit: int):
+
+def run_sync(conn: sqlite3.Connection, client: httpx.Client, project_id: str, limit: int,
+             on_page: Callable[[int, int], None] | None = None) -> dict:
     has_next_page = True
     new_limit = limit
+    total_fetched = total_new = pages = 0
 
     while has_next_page is True:
         cursor = get_cursor(conn, project_id)
@@ -40,11 +43,19 @@ def run_sync(conn: sqlite3.Connection, client: httpx.Client, project_id: str, li
         new_cursor = next_cursor
 
         if len(events) > 0:
-            idMatchCount = store_page(conn, project_id, events, next_cursor, count)
+            idMatchCount, new_rows = store_page(conn, project_id, events, next_cursor, count)
+
+            total_fetched += len(events)
+            total_new += new_rows
+            pages += 1
+            if on_page:
+                on_page(len(events), new_rows)
 
             if previous_cursor is not None:
                 if has_next_page is True and idMatchCount == new_limit and previous_cursor[0] == new_cursor:
                     new_limit = new_limit + 1
+
+    return {"fetched": total_fetched, "new": total_new, "pages": pages}
 
 def fetch_page(client: httpx.Client, project_id: str, cursor: str | None, limit: int) -> dict:
     params = { "projectId": project_id }
@@ -53,7 +64,6 @@ def fetch_page(client: httpx.Client, project_id: str, cursor: str | None, limit:
     if limit is not None:
         params["limit"] = limit
 
-    print(params)
 
     resp = request_with_retry(client, "GET", "/api/sync/delta", params=params)
 
@@ -81,7 +91,9 @@ def store_page(conn: sqlite3.Connection, project_id: str, events: list, next_cur
             event = (id, project_id, user_id, item_id, event_type, interaction_value, timestamp)
             rows.append(event)
 
+        before = conn.total_changes
         conn.executemany(UPSERT_EVENT, rows)
+        new_rows = conn.total_changes - before
 
         ids = [r[0] for r in rows]
         marks = ",".join("?" * len(ids))
@@ -95,4 +107,4 @@ def store_page(conn: sqlite3.Connection, project_id: str, events: list, next_cur
             last_sync_timestamp = next_cursor
             conn.execute(UPSERT_CURSOR, (project_id, last_sync_timestamp))
 
-        return found
+        return found, new_rows

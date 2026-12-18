@@ -3,6 +3,8 @@ import os
 import time, random
 from pathlib import Path
 from dotenv import set_key
+import sys
+from tqdm import tqdm
 
 timeout = httpx.Timeout(connect=5, read=30, write=10, pool=5)
 
@@ -44,7 +46,6 @@ def get_token(base_url: str) -> str:
 
             data2 = generate_token(client, api_key, api_secret)
             token: str = data2["token"]
-            print(token)
         except Exception:
             raise Exception
     return token
@@ -77,9 +78,18 @@ def generate_token(client: httpx.Client, api_key: str, api_secret: str) -> dict:
     result = resp.json()
     return result["data"]
 
+def countdown_sleep(delay: float) -> None:
+    end = time.monotonic() + delay
+    with tqdm(total=delay, desc="retrying", leave=False, file=sys.stderr, disable=None,
+              bar_format="{desc} {bar} {n:.1f}/{total:.1f}s") as bar:
+        while (left := end - time.monotonic()) > 0:
+            step = min(0.1, left)
+            time.sleep(step)
+            bar.update(step)
+
 def request_with_retry(client: httpx.Client, method: str, url: str,
                        *, max_attempts: int = 5, base_delay: float = 1.0, max_delay: float = 30.0,
-                       sleep = time.sleep, **kwargs) -> httpx.Response:
+                       sleep = countdown_sleep, **kwargs) -> httpx.Response:
 
     last_exc = None
     refreshed = False
@@ -90,17 +100,16 @@ def request_with_retry(client: httpx.Client, method: str, url: str,
 
         except httpx.TransportError as exc:
             last_exc = exc
-            print(f"attempt {attempt} failed: {exc!r}")
+            tqdm.write(f"attempt {attempt}/{max_attempts} failed: {exc!r}", file=sys.stderr)
 
         else:
-            print(resp.status_code)
             if resp.status_code not in RETRYABLE_STATUS:
                 if resp.is_success:
                     return resp
 
                 elif resp.status_code == 401 and not refreshed:
+                    tqdm.write("token expired, refreshing...", file=sys.stderr)
                     newClient = get_client(str(client.base_url))
-                    print(client.base_url)
                     client.headers["Authorization"] = newClient.headers["Authorization"]
                     newClient.close()
                     refreshed = True
@@ -116,7 +125,6 @@ def request_with_retry(client: httpx.Client, method: str, url: str,
 
             last_exc = httpx.HTTPStatusError(f"Http {resp.status_code}", request = resp.request, response = resp)
             retry_after: str | None = resp.headers.get("Retry-After")
-            print(retry_after)
 
         if attempt == max_attempts:
             raise last_exc
