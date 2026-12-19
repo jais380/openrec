@@ -217,7 +217,7 @@ Running the same command again re-fetches only the few events sitting on the cur
 4. The page's events are upserted into SQLite (primary key = server UUID, `ON CONFLICT DO NOTHING`), the write is verified, and the cursor advances, all in one transaction.
 5. The loop repeats until `hasNextPage` is false.
 
-The cursor always comes from server data, never from the local clock, and queries are inclusive of the cursor, so a boundary event can be re-sent but never skipped.
+The cursor always comes from server data, never from the local clock, and queries are inclusive of the cursor, so a boundary event can be re-sent but never skipped. The reasoning behind these choices is in [ADR-005](./docs/adr/adr-005-delta-sync-protocol.md), [ADR-007](./docs/adr/adr-007-sqlite-local-cache.md) and [ADR-008](./docs/adr/adr-008-idempotent-sync-deduplication.md).
 
 | Situation | Behaviour |
 | --- | --- |
@@ -250,13 +250,19 @@ The cursor always comes from server data, never from the local clock, and querie
 
 ## Architecture Decision Records
 
-Key engineering decisions are documented in [`docs/adr/`](docs/adr/):
+Key engineering decisions are documented in [`docs/adr/`](./docs/adr/):
 
-* [ADR-001: RESTful Hybrid Architecture over Shared Database Access](docs/adr/adr-001-architecture-choice.md)
-* [ADR-002: PostgreSQL over MongoDB](docs/adr/adr-002-postgresql.md)
+* [ADR-001: RESTful Hybrid Architecture over Shared Database Access](./docs/adr/adr-001-architecture-choice.md)
+* [ADR-002: PostgreSQL over MongoDB](./docs/adr/adr-002-database-choice.md)
+* [ADR-003: JSONB Storage for Recommendation Predictions over a Relational Join Table](./docs/adr/adr-003-prediction-storage.md)
+* [ADR-004: Polymorphic Batch Ingestion over Single-Event Processing](./docs/adr/adr-004-batch-ingestion.md)
+* [ADR-005: Hybrid Time-Bound Cursor-Based Delta Synchronization Protocol](./docs/adr/adr-005-delta-sync-protocol.md)
+* [ADR-006: Hybrid API Key/Secret Exchange and Short-Lived JWT Authentication](./docs/adr/adr-006-hybrid-m2m-auth.md)
+* [ADR-007: Native SQLite3 (WAL, synchronous=NORMAL) over SQLModel and CSV for the Edge Cache](./docs/adr/adr-007-sqlite-local-cache.md)
+* [ADR-008: Idempotent Sync and Local Deduplication via Server UUIDs and UPSERT](./docs/adr/adr-008-idempotent-sync-deduplication.md)
 
 ---
 
 ## License
 
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for more information.
+Distributed under the **MIT License**. See [`LICENSE`](./LICENSE) for more information.
