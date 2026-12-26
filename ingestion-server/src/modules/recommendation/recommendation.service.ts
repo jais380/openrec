@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { RecommendationBulkDTO } from "./recommendation.dto";
@@ -12,49 +12,20 @@ export class RecommendationService {
     ) {}
 
     async recordRecommendations(dto: RecommendationBulkDTO) {
-        const recommendations: RecommendationPrediction[] = [];
+        const rows = dto.recommendations.map(({ projectId, userId, recommendedItemIds }) =>
+            ({ projectId, userId, recommendedItemIds }));
 
-        for(const recommendation of dto.recommendations) {
-            const { projectId, userId, recommendedItemIds } = recommendation;
-
-            const existingRecommendation = await this.recommendatioRepo.findOneBy({ projectId, userId });
-
-            if(existingRecommendation) {
-                existingRecommendation.recommendedItemIds = recommendedItemIds;
-                recommendations.push(existingRecommendation);
-            } else {
-                const newRecommendation = this.recommendatioRepo.create({
-                    projectId,
-                    userId,
-                    recommendedItemIds,
-                });
-                recommendations.push(newRecommendation);
-            }
-        }
-
-        if(recommendations.length === 0) {
-            return {
-                message: 'Recommendations Recorded successfully',
-                data: []
-            }
-        }
-
-        const result = await this.recommendatioRepo.save(recommendations);
-
-        return {
-                message: 'Recommendations Recorded successfully',
-                data: result
-            }
-    }
-
-    async getRecommendation(userId: string) {
-        const result = await this.recommendatioRepo.find({
-            where: { userId }
+        await this.recommendatioRepo.upsert(rows, {
+            conflictPaths: ['projectId', 'userId'],
+            skipUpdateIfNoValuesChanged: true,
         });
 
-        return {
-            message: 'Recommendations Fetched successfully',
-            data: result,
-        }
+        return { message: 'Recommendations Recorded successfully', data: { upserted: rows.length } };
+    }
+
+    async getRecommendation(projectId: string, userId: string) {
+        const result = await this.recommendatioRepo.findOneBy({ projectId, userId });
+        if (!result) throw new NotFoundException('No recommendations for this user yet');
+        return { message: 'Recommendations Fetched successfully', data: result };
     }
 }
