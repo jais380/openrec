@@ -5,6 +5,7 @@ from pathlib import Path
 from dotenv import set_key
 import sys
 from tqdm import tqdm
+import getpass
 
 timeout = httpx.Timeout(connect=5, read=30, write=10, pool=5)
 
@@ -12,9 +13,11 @@ RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 def create_or_update_env(key: str, secret: str) -> None:
     env_path = Path.cwd() / ".env"
-    env_path.touch(exist_ok=True) # Creates .env file if it doesn't exist
+    env_path.touch(exist_ok=True)
     set_key(env_path, "OPENREC_API_KEY", key)
     set_key(env_path, "OPENREC_API_SECRET", secret)
+    os.environ["OPENREC_API_KEY"] = key
+    os.environ["OPENREC_API_SECRET"] = secret
 
 def get_client(base_url: str) -> httpx.Client:
     url = base_url.rstrip("/")
@@ -28,33 +31,20 @@ def get_client(base_url: str) -> httpx.Client:
     )
 
 def get_token(base_url: str) -> str:
-    with httpx.Client(
-        base_url=base_url,
-        timeout=timeout
-    ) as client:
-        try:
-            api_key = os.environ.get("OPENREC_API_KEY", None)
-            api_secret = os.environ.get("OPENREC_API_SECRET", None)
-
-            if api_key is None or api_secret is None:
-                data = register_user(client)
-
-                api_key = data["apiKey"]
-                api_secret = data["apiSecret"]
-
-                create_or_update_env(api_key, api_secret)
-
-            data2 = generate_token(client, api_key, api_secret)
-            token: str = data2["token"]
-        except Exception:
-            raise Exception
-    return token
+    with httpx.Client(base_url=base_url, timeout=timeout) as client:
+        api_key = os.environ.get("OPENREC_API_KEY")        # no try/except: it turned every real
+        api_secret = os.environ.get("OPENREC_API_SECRET")  # error into a bare `Exception`
+        if api_key is None or api_secret is None:
+            data = register_user(client)
+            api_key, api_secret = data["apiKey"], data["apiSecret"]
+            create_or_update_env(api_key, api_secret)
+        return generate_token(client, api_key, api_secret)["token"]
 
 def register_user(client: httpx.Client) -> dict:
     username = input("username: ")
     email = input("email: ")
-    password = input("password: ")
-    confirm_password = input("confirm password: ")
+    password = getpass.getpass("password: ")
+    confirm_password = getpass.getpass("confirm password: ")
 
     resp = client.post("/api/auth/register", data={
         "username": username,

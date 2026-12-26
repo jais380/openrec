@@ -145,32 +145,41 @@ def _score_rows(algo, trainset, start: int, stop: int) -> np.ndarray:
     return scores
 
 
-def _top_n_rows(scores: np.ndarray, n: int) -> list[list[int]]:
-    """Indices of the n best finite scores per row; ties broken by item index (deterministic)."""
+def _top_n_rows(scores: np.ndarray, n: int) -> list[list[tuple[int, float]]]:
+    """(item index, score) of the n best finite scores per row; ties broken by item index."""
     k = min(n, scores.shape[1])
     cand = np.argpartition(-scores, k - 1, axis=1)[:, :k]
     cand_scores = np.take_along_axis(scores, cand, axis=1)
     result = []
     for row in range(scores.shape[0]):
         order = np.lexsort((cand[row], -cand_scores[row]))
-        result.append([int(cand[row][j]) for j in order if np.isfinite(cand_scores[row][j])])
+        result.append([(int(cand[row][j]), float(cand_scores[row][j]))
+                       for j in order if np.isfinite(cand_scores[row][j])])
     return result
 
 
-def recommend_all(algo, trainset, top_n: int = 10, *, chunk_users: int = 1024,
-                  on_progress: Callable[[int], None] | None = None) -> dict[str, list[str]]:
-    """Top-N unseen items for every user in the training set (raw ids in, raw ids out).
+def normalise_score(estimate: float, scale: tuple[float, float]) -> float:
+    """Predicted rating -> 0..1 (the server's `score` field), rounded to keep payloads small."""
+    lo, hi = scale
+    return round(min(1.0, max(0.0, (estimate - lo) / (hi - lo))), 3)
+
+
+def recommend_all(algo, trainset, top_n: int = 10, *, scale: tuple[float, float] = DEFAULT_SCALE,
+                  chunk_users: int = 1024,
+                  on_progress: Callable[[int], None] | None = None) -> dict[str, list[dict]]:
+    """Top-N unseen items per user as [{"itemId": ..., "score": 0..1}, ...], best first.
 
     Users are processed in chunks so memory stays bounded: chunk_users x n_items floats.
     """
-    recs: dict[str, list[str]] = {}
+    recs: dict[str, list[dict]] = {}
     for start in range(0, trainset.n_users, chunk_users):
         stop = min(start + chunk_users, trainset.n_users)
         rows = _top_n_rows(_score_rows(algo, trainset, start, stop), top_n)
         for offset, inner_items in enumerate(rows):
             if inner_items:                      # skip users who have already seen everything
                 raw_u = trainset.to_raw_uid(start + offset)
-                recs[raw_u] = [trainset.to_raw_iid(i) for i in inner_items]
+                recs[raw_u] = [{"itemId": trainset.to_raw_iid(i), "score": normalise_score(sc, scale)}
+                               for i, sc in inner_items]
         if on_progress:
             on_progress(stop - start)
     return recs
@@ -224,7 +233,7 @@ def train_project(conn: sqlite3.Connection, project_id: str, cfg: TrainConfig | 
     with _stage(conn, run_id, "recommend", on_stage) as info:
         if on_ranking_start:
             on_ranking_start(trainset.n_users)
-        recs = recommend_all(algo, trainset, cfg.top_n, on_progress=on_progress)
+        recs = recommend_all(algo, trainset, cfg.top_n, scale=cfg.scale, on_progress=on_progress)
         info["users_with_recommendations"] = len(recs)
 
     with _stage(conn, run_id, "store", on_stage) as info:
