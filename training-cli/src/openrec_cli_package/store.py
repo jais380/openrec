@@ -19,7 +19,7 @@ ML_SCHEMA = """
 CREATE TABLE IF NOT EXISTS recommendations (
     project_id TEXT NOT NULL,
     user_id    TEXT NOT NULL,
-    item_ids   TEXT NOT NULL,                       -- JSON array, best first
+    item_ids   TEXT NOT NULL,                       -- JSON array of {itemId, score}, best first
     run_id     TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     pushed_at  TEXT,                                -- NULL until the server confirmed it
@@ -95,7 +95,7 @@ def describe_run(events: list[dict]) -> str:
 # Recommendations
 # --------------------------------------------------------------------------
 def replace_recommendations(conn: sqlite3.Connection, project_id: str, run_id: str,
-                            recs: dict[str, list[str]]) -> dict:
+                            recs: dict[str, list[dict]]) -> dict:
     """Swap in a new recommendation set in ONE transaction.
 
     A crash at any point leaves the previous set untouched. Users whose list is
@@ -111,7 +111,7 @@ def replace_recommendations(conn: sqlite3.Connection, project_id: str, run_id: s
     }
     rows, already_synced = [], 0
     for user_id, items in recs.items():
-        payload = json.dumps(list(items))
+        payload = json.dumps(list(items), sort_keys=True)
         old = existing.get(user_id)
         pushed_at = old[1] if old is not None and old[0] == payload else None
         already_synced += pushed_at is not None
@@ -143,7 +143,7 @@ def count_recommendations(conn: sqlite3.Connection, project_id: str) -> tuple[in
 
 
 def fetch_unpushed(conn: sqlite3.Connection, project_id: str,
-                   limit: int) -> list[tuple[str, list[str]]]:
+                   limit: int) -> list[tuple[str, list[dict]]]:
     cur = conn.execute(
         "SELECT user_id, item_ids FROM recommendations "
         "WHERE project_id = ? AND pushed_at IS NULL ORDER BY user_id LIMIT ?",

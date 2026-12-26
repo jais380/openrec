@@ -3,8 +3,9 @@ import httpx
 import typer
 from tqdm import tqdm
 from openrec_cli_package.db import init_db, openrec_db
-from openrec_cli_package.sync import get_cursor, run_sync
+from openrec_cli_package.sync import run_sync
 from openrec_cli_package.http import get_client
+from openrec_cli_package.ml_commands import register
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -50,23 +51,11 @@ def sync(
     )
 
 @app.command()
-def train(
-    project_id: str = typer.Option(...)
-):
-    """Train the model on the local cache"""
-    typer.echo(f"Training project {project_id}")
-
-@app.command()
-def push(
-    project_id: str = typer.Option(...)
-):
-    """Push generated recommendations to the server"""
-    typer.echo(f"Pushing project {project_id}")
-
-@app.command()
 def init(
     db_path: str = typer.Option("openrec.db", help="Path to the local SQLite file")
 ):
     """Create the local SQLite database and tables"""
     init_db(db_path)
     typer.echo(f"Initialized database at {db_path}")
+
+register(app, sync_fn=sync)
