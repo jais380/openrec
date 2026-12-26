@@ -18,15 +18,6 @@ CREATE TABLE IF NOT EXISTS sync_state (
     project_id          TEXT PRIMARY KEY,
     last_sync_timestamp TEXT NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS checkpoint_logs (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id     TEXT NOT NULL,
-    stage      TEXT NOT NULL,       -- 'sync' | 'train' | 'push'
-    status     TEXT NOT NULL,       -- 'started' | 'completed' | 'failed'
-    payload    TEXT,                -- JSON string: progress details
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
 """
 
 def get_connection(db_path: str | Path) -> sqlite3.Connection:
