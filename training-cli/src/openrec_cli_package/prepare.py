@@ -20,9 +20,10 @@ import pandas as pd
 
 DEFAULT_SCALE: tuple[float, float] = (1.0, 5.0)
 DEFAULT_WEIGHTS: dict[str, float] = {"view": 1.0, "click": 2.0, "purchase": 5.0}
-VALID_EVENT_TYPES = {"view", "click", "purchase", "rating"}
+VALID_EVENT_TYPES = {"view", "click", "purchase", "rating"}   # the defaults; custom types come from --weights
 
 EVENT_COLUMNS = ["user_id", "item_id", "event_type", "interaction_value", "timestamp"]
+EXPLICIT_TYPE = "rating"
 RATING_COLUMNS = ["user", "item", "rating", "last_ts"]
 
 
@@ -40,29 +41,39 @@ def load_events(conn: sqlite3.Connection, project_id: str) -> pd.DataFrame:
         conn,
         params=(project_id,),
     )
-    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
+    # format="ISO8601" accepts mixed precision ("...:00Z", "...:00.123Z", "...:00.123456Z"). Without it pandas
+    # infers ONE format from the first row and silently turns every non-matching row into NaT.
+    df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True, errors="coerce")
     return df
 
 
-def clean(df: pd.DataFrame, scale: tuple[float, float] = DEFAULT_SCALE) -> tuple[pd.DataFrame, dict]:
+def clean(df: pd.DataFrame, scale: tuple[float, float] = DEFAULT_SCALE,
+          valid_types: set[str] | None = None) -> tuple[pd.DataFrame, dict]:
     """Drop unusable rows and say how many were dropped and why.
 
-    Repeated events are deliberately NOT de-duplicated: five clicks on the same
-    item is a stronger signal than one. Only ``rating`` rows need a valid value.
+    * Event types are trimmed and lower-cased, so "CLICK" and "click" are the same type.
+    * ``valid_types`` are the implicit types that have a weight; ``rating`` is always accepted.
+    * Repeated events are deliberately NOT de-duplicated: five clicks on the same item is a
+      stronger signal than one. Only ``rating`` rows need a valid value.
     """
     lo, hi = scale
-    report = {"rows_loaded": len(df)}
+    allowed = set(DEFAULT_WEIGHTS if valid_types is None else valid_types) | {EXPLICIT_TYPE}
+    report: dict = {"rows_loaded": len(df)}
 
-    before = len(df)
-    df = df.dropna(subset=["user_id", "item_id", "event_type", "timestamp"])
-    report["dropped_missing_fields"] = before - len(df)
+    missing = df[["user_id", "item_id", "event_type"]].isna().any(axis=1)
+    no_timestamp = df["timestamp"].isna()
+    report["dropped_missing_fields"] = int(missing.sum())
+    report["dropped_bad_timestamp"] = int((no_timestamp & ~missing).sum())
+    df = df[~(missing | no_timestamp)]
 
-    before = len(df)
-    df = df[df["event_type"].isin(VALID_EVENT_TYPES)]
-    report["dropped_unknown_event_type"] = before - len(df)
+    df = df.assign(event_type=df["event_type"].astype(str).str.strip().str.lower())
+    known = df["event_type"].isin(allowed)
+    report["dropped_unknown_event_type"] = int((~known).sum())
+    report["unknown_event_types"] = sorted(df.loc[~known, "event_type"].unique())[:10]
+    df = df[known]
 
     values = pd.to_numeric(df["interaction_value"], errors="coerce")
-    is_rating = df["event_type"] == "rating"
+    is_rating = df["event_type"] == EXPLICIT_TYPE
     bad_rating = is_rating & ~(np.isfinite(values) & values.between(lo, hi))
     report["dropped_invalid_rating"] = int(bad_rating.sum())
     df = df.assign(interaction_value=values)[~bad_rating]
@@ -70,6 +81,24 @@ def clean(df: pd.DataFrame, scale: tuple[float, float] = DEFAULT_SCALE) -> tuple
     report["rows_kept"] = len(df)
     report["rows_dropped"] = report["rows_loaded"] - report["rows_kept"]
     return df.reset_index(drop=True), report
+
+
+def explain_empty(report: dict, accepted: set[str], scale: tuple[float, float]) -> str:
+    """Human-readable reason why cleaning removed every event."""
+    parts = [f"All {report['rows_loaded']} events were dropped during cleaning."]
+    if report["unknown_event_types"]:
+        seen = ", ".join(report["unknown_event_types"])
+        accepted_text = ", ".join(sorted(accepted | {EXPLICIT_TYPE}))
+        parts.append(f"Unknown event types: {seen}. Accepted: {accepted_text}. "
+                     f"Give your own types a weight, e.g. --weights {report['unknown_event_types'][0]}=3")
+    if report["dropped_bad_timestamp"]:
+        parts.append(f"{report['dropped_bad_timestamp']} events have unreadable timestamps.")
+    if report["dropped_missing_fields"]:
+        parts.append(f"{report['dropped_missing_fields']} events are missing a user, item or type.")
+    if report["dropped_invalid_rating"]:
+        parts.append(f"{report['dropped_invalid_rating']} 'rating' events are outside the scale "
+                     f"{scale[0]}-{scale[1]}.")
+    return " ".join(parts)
 
 
 # --------------------------------------------------------------------------
@@ -123,11 +152,11 @@ def build_ratings(df: pd.DataFrame, scale: tuple[float, float] = DEFAULT_SCALE,
                   weights: dict[str, float] | None = None) -> pd.DataFrame:
     """Pure transformation: cleaned events in, one rating per (user, item) out."""
     weights = dict(DEFAULT_WEIGHTS if weights is None else weights)
-    missing = (VALID_EVENT_TYPES - {"rating"}) - set(weights)
-    if missing:
-        raise ValueError(f"No weight defined for event type(s): {sorted(missing)}")
     if df.empty:
         return _empty_ratings()
+    unknown = set(df["event_type"]) - set(weights) - {EXPLICIT_TYPE}
+    if unknown:
+        raise ValueError(f"No weight defined for event type(s): {sorted(unknown)}")
 
     frames = [f for f in (_explicit_ratings(df), _implicit_ratings(df, weights, scale)) if not f.empty]
     if not frames:
@@ -161,12 +190,15 @@ def prepare(conn: sqlite3.Connection, project_id: str, *,
             weights: dict[str, float] | None = None,
             min_user: int = 1, min_item: int = 1) -> tuple[pd.DataFrame, dict]:
     """Load events for a project and return (ratings, report)."""
+    weights = dict(DEFAULT_WEIGHTS if weights is None else weights)
     raw = load_events(conn, project_id)
     if raw.empty:
         raise NoDataError(f"No interactions found for project {project_id}. Run 'openrec sync' first.")
 
-    df, report = clean(raw, scale)
+    df, report = clean(raw, scale, valid_types=set(weights))
     report["events_by_type"] = df["event_type"].value_counts().sort_index().to_dict()
+    if df.empty:
+        raise NoDataError(explain_empty(report, set(weights), scale))
 
     ratings = build_ratings(df, scale, weights)
     report["pairs_before_filter"] = len(ratings)

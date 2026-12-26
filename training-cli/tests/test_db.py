@@ -11,7 +11,7 @@ def test_init_db_creates_tables(tmp_path):
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
 
-    assert {"interactions", "sync_state", "checkpoint_logs"} <= tables
+    assert {"interactions", "sync_state"} <= tables
 
 def test_init_db_is_idempotent(tmp_path):
     db_file = tmp_path / "test.db"

@@ -46,24 +46,33 @@ def _fail(message: str) -> typer.Exit:
 
 
 def _parse_weights(text: Optional[str]) -> dict[str, float]:
-    """'view=1,click=2,purchase=5' -> dict, merged over the defaults."""
+    """'view=1,click=2,add_to_cart=3' -> dict, merged over the defaults (names are lower-cased)."""
     weights = dict(DEFAULT_WEIGHTS)
     if not text:
         return weights
     for part in text.split(","):
         key, _, value = part.partition("=")
-        key = key.strip()
-        if key not in DEFAULT_WEIGHTS:
-            raise ValueError(f"Unknown event type '{key}' in --weights (use {sorted(DEFAULT_WEIGHTS)})")
-        weights[key] = float(value)
+        key = key.strip().lower()
+        if not key or not value.strip():
+            raise ValueError(f"Bad --weights entry '{part}'. Use name=number, e.g. view=1,click=2")
+        try:
+            number = float(value)
+        except ValueError:
+            raise ValueError(f"Weight for '{key}' must be a number, got '{value.strip()}'") from None
+        if number <= 0:
+            raise ValueError(f"Weight for '{key}' must be greater than 0")
+        weights[key] = number
     return weights
 
 
 def _print_report(report: dict) -> None:
     typer.echo(f"Events loaded:   {report['rows_loaded']}  (kept {report['rows_kept']}, dropped {report['rows_dropped']})")
     if report["rows_dropped"]:
-        typer.echo(f"  missing fields {report['dropped_missing_fields']}, unknown type "
-                   f"{report['dropped_unknown_event_type']}, invalid rating {report['dropped_invalid_rating']}")
+        unknown = f" {report['unknown_event_types']}" if report["unknown_event_types"] else ""
+        typer.echo(f"  dropped: missing fields {report['dropped_missing_fields']}, "
+                   f"unreadable timestamps {report['dropped_bad_timestamp']}, "
+                   f"unknown event types {report['dropped_unknown_event_type']}{unknown}, "
+                   f"invalid ratings {report['dropped_invalid_rating']}")
     typer.echo(f"Events by type:  {report['events_by_type']}")
     typer.echo(f"Ratings:         {report['pairs']} user-item pairs  "
                f"({report['users']} users x {report['items']} items, density {report['density']:.2%})")
@@ -95,7 +104,7 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
         db_path: str = db_opt(),
         min_user: int = typer.Option(1, help="Drop users with fewer ratings than this"),
         min_item: int = typer.Option(1, help="Drop items with fewer ratings than this"),
-        weights: Optional[str] = typer.Option(None, help="e.g. view=1,click=2,purchase=5"),
+        weights: Optional[str] = typer.Option(None, help="e.g. view=1,click=2,purchase=5,add_to_cart=3"),
         sample_out: Optional[str] = typer.Option(None, help="Write a 20-row sample CSV for manual checking"),
     ):
         """Show what the cached events look like as a ratings matrix."""
@@ -162,7 +171,7 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
         seed: int = typer.Option(42, help="Random seed (same seed, same result)"),
         min_user: int = typer.Option(1, help="Drop users with fewer ratings than this"),
         min_item: int = typer.Option(1, help="Drop items with fewer ratings than this"),
-        weights: Optional[str] = typer.Option(None, help="e.g. view=1,click=2,purchase=5"),
+        weights: Optional[str] = typer.Option(None, help="e.g. view=1,click=2,purchase=5,add_to_cart=3"),
         relevance_threshold: float = typer.Option(
             3.5, help="A held-out rating at or above this counts as relevant for precision/recall"),
         skip_eval: bool = typer.Option(False, "--skip-eval", help="Skip the train/test evaluation"),

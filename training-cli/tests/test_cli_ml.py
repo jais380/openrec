@@ -63,7 +63,9 @@ def test_push_before_training_explains_what_to_do(db_path):
 
 def test_bad_algo_and_bad_weights_are_rejected(seeded):
     assert run("train", "--project-id", PROJECT, "--db-path", seeded, "--algo", "magic").exit_code == 1
-    assert run("prepare", "--project-id", PROJECT, "--db-path", seeded, "--weights", "hover=3").exit_code == 1
+    for bad in ("view=abc", "view", "=3", "click=-1"):
+        result = run("prepare", "--project-id", PROJECT, "--db-path", seeded, "--weights", bad)
+        assert result.exit_code == 1 and "weight" in result.output.lower(), bad
 
 
 def test_run_command_chains_sync_train_push(seeded, monkeypatch):
@@ -81,3 +83,20 @@ def test_run_command_chains_sync_train_push(seeded, monkeypatch):
     assert result.exit_code == 0, result.output
     assert sync_calls and sync_calls[0]["project_id"] == PROJECT        # sync ran first
     assert "Pushed 20 recommendations" in result.output                 # then train and push
+
+
+def test_custom_event_types_work_through_the_cli(db_path, conn):
+    insert_events(conn, [("u1", "i1", "add_to_cart", 1.0, "2026-03-01T00:00:00.000Z"),
+                         ("u1", "i2", "VIEW", 1.0, "2026-03-01T00:00:01.000Z"),
+                         ("u2", "i1", "Add_To_Cart", 1.0, "2026-03-01T00:00:02.000Z")], project=PROJECT)
+    refused = run("prepare", "--project-id", PROJECT, "--db-path", str(db_path))
+    assert "add_to_cart" in refused.output                       # dropped, and the report names the type
+    accepted = run("prepare", "--project-id", PROJECT, "--db-path", str(db_path), "--weights", "add_to_cart=3")
+    assert accepted.exit_code == 0 and "3 user-item pairs" in accepted.output
+
+
+def test_prepare_error_explains_why_everything_was_dropped(db_path, conn):
+    insert_events(conn, [("u1", "i1", "like", 1.0, "2026-03-01T00:00:00.000Z")], project=PROJECT)
+    result = run("prepare", "--project-id", PROJECT, "--db-path", str(db_path))
+    assert result.exit_code == 1
+    assert "Unknown event types: like" in result.output and "--weights like=3" in result.output
