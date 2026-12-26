@@ -101,6 +101,8 @@ def test_clean_drops_and_counts_bad_rows():
             ev("u1", "i5", "click", float("nan"))]        # implicit rows do not need a value
     df, report = clean(frame(rows))
     assert report["rows_loaded"] == 6
+    assert report["dropped_bad_timestamp"] == 0
+    assert report["unknown_event_types"] == ["hover"]
     assert report["dropped_missing_fields"] == 1
     assert report["dropped_unknown_event_type"] == 1
     assert report["dropped_invalid_rating"] == 2
@@ -139,3 +141,41 @@ def test_prepare_raises_when_filters_remove_everything(conn):
     insert_events(conn, [ev("u1", "i1", "view")])
     with pytest.raises(NoDataError):
         prepare(conn, PROJECT, min_user=5)
+
+
+# ------------------------------------------------- real-world data quirks
+def test_event_types_are_case_and_whitespace_insensitive():
+    df, report = clean(frame([ev("u1", "i1", "CLICK"), ev("u1", "i2", " View "), ev("u2", "i1", "Purchase")]))
+    assert report["rows_dropped"] == 0 and set(df["event_type"]) == {"click", "view", "purchase"}
+
+
+def test_custom_event_types_need_a_weight_and_get_one_through_prepare(conn):
+    insert_events(conn, [ev("u1", "i1", "add_to_cart"), ev("u2", "i1", "add_to_cart"), ev("u2", "i2", "view")])
+    ratings, report = prepare(conn, PROJECT, weights={"view": 1.0})       # no weight: add_to_cart is dropped
+    assert report["dropped_unknown_event_type"] == 2 and report["unknown_event_types"] == ["add_to_cart"]
+    assert len(ratings) == 1
+    ratings, report = prepare(conn, PROJECT, weights={"view": 1.0, "add_to_cart": 3.0})
+    assert rating_of(ratings, "u1", "i1") == 3.0 and report["events_by_type"] == {"add_to_cart": 2, "view": 1}
+
+
+def test_mixed_timestamp_precision_does_not_silently_drop_events(conn):
+    insert_events(conn, [ev("u1", "i1", "click", ts="2026-03-01T00:00:00Z"),
+                         ev("u1", "i2", "view", ts="2026-03-01T00:00:01.123Z"),
+                         ev("u2", "i1", "purchase", ts="2026-03-01T00:00:02.123456Z"),
+                         ev("u3", "i3", "view", ts="2026-03-01 00:00:03")])
+    ratings, report = prepare(conn, PROJECT)
+    assert report["dropped_bad_timestamp"] == 0 and len(ratings) == 4
+
+
+def test_unreadable_timestamps_are_counted_not_hidden(conn):
+    insert_events(conn, [ev("u1", "i1", "view"), ev("u1", "i2", "view", ts="yesterday-ish")])
+    ratings, report = prepare(conn, PROJECT)
+    assert report["dropped_bad_timestamp"] == 1 and len(ratings) == 1
+
+
+def test_error_message_names_the_unknown_event_types(conn):
+    insert_events(conn, [ev("u1", "i1", "like"), ev("u2", "i2", "share")])
+    with pytest.raises(NoDataError) as exc:
+        prepare(conn, PROJECT)
+    message = str(exc.value)
+    assert "All 2 events were dropped" in message and "like, share" in message and "--weights like=3" in message
