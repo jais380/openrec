@@ -53,7 +53,7 @@ def test_pushes_in_batches_and_marks_everything_pushed(conn, five_users):
     requests = []
     result = push_recommendations(conn, make_client(recording_handler(requests)), PROJECT,
                                   batch_size=2, sleep=NO_SLEEP)
-    assert result == {"pushed": 5, "batches": 3}
+    assert result == {"pushed": 5, "batches": 3, "shrinks": 0}
     assert [len(r["recommendations"]) for r in requests] == [2, 2, 1]
     assert count_recommendations(conn, PROJECT) == (5, 0)
 
@@ -62,7 +62,7 @@ def test_second_push_sends_nothing(conn, five_users):
     push_recommendations(conn, make_client(recording_handler([])), PROJECT, sleep=NO_SLEEP)
     requests = []
     result = push_recommendations(conn, make_client(recording_handler(requests)), PROJECT, sleep=NO_SLEEP)
-    assert result == {"pushed": 0, "batches": 0} and requests == []
+    assert result == {"pushed": 0, "batches": 0, "shrinks": 0} and requests == []
 
 
 def test_interrupted_push_resumes_with_only_the_remaining_users(conn, five_users):
@@ -127,3 +127,71 @@ def test_default_sleep_is_left_to_request_with_retry(conn, five_users, monkeypat
 def test_batch_size_is_validated(conn, size):
     with pytest.raises(ValueError):
         push_recommendations(conn, make_client(recording_handler([])), PROJECT, batch_size=size)
+
+
+# ----------------------------------------------------------- request size handling
+def many_users(conn, n=60, items=10):
+    replace_recommendations(conn, PROJECT, "r1", {
+        f"user-{i:03d}": [it(f"item-{k}", 0.5) for k in range(items)] for i in range(n)})
+
+
+def size_limited_handler(limit_bytes, requests):
+    """Behaves like Express: bodies over the limit get 413 before anything is validated."""
+    def handler(request):
+        if len(request.content) > limit_bytes:
+            requests.append(("413", len(request.content)))
+            return httpx.Response(413, json={"message": "request entity too large"})
+        body = json.loads(request.content)
+        requests.append(("ok", len(request.content)))
+        return httpx.Response(200, json={"data": {"upserted": len(body["recommendations"])}})
+    return handler
+
+
+def test_requests_stay_under_the_byte_cap(conn):
+    many_users(conn)
+    requests = []
+    result = push_recommendations(conn, make_client(size_limited_handler(10_000_000, requests)), PROJECT,
+                                  max_payload_bytes=5_000, sleep=NO_SLEEP)
+    assert result["pushed"] == 60 and result["batches"] > 1
+    assert all(size <= 5_000 for _, size in requests)
+    assert count_recommendations(conn, PROJECT) == (60, 0)
+
+
+def test_a_413_makes_the_client_shrink_its_batches_and_finish(conn):
+    many_users(conn)
+    requests, notices = [], []
+    result = push_recommendations(conn, make_client(size_limited_handler(8_000, requests)), PROJECT,
+                                  max_payload_bytes=10_000_000, on_notice=notices.append, sleep=NO_SLEEP)
+    assert result["pushed"] == 60 and result["shrinks"] >= 1
+    assert count_recommendations(conn, PROJECT) == (60, 0)
+    assert notices and "413" in notices[0]
+    assert [status for status, _ in requests].count("413") == result["shrinks"]   # each rejection was learned from
+    assert requests[-1][0] == "ok"
+
+
+def test_each_user_is_delivered_exactly_once_across_shrinks(conn):
+    many_users(conn)
+    delivered = []
+    def handler(request):
+        if len(request.content) > 8_000:
+            return httpx.Response(413)
+        body = json.loads(request.content)
+        delivered.extend(r["userId"] for r in body["recommendations"])
+        return httpx.Response(200, json={"data": {"upserted": len(body["recommendations"])}})
+    push_recommendations(conn, make_client(handler), PROJECT, max_payload_bytes=10_000_000, sleep=NO_SLEEP)
+    assert sorted(delivered) == sorted(set(delivered)) and len(delivered) == 60
+
+
+def test_a_single_oversized_recommendation_fails_with_a_clear_message(conn):
+    many_users(conn, n=3, items=10)
+    with pytest.raises(PushError, match="single recommendation"):
+        push_recommendations(conn, make_client(lambda r: httpx.Response(413)), PROJECT, sleep=NO_SLEEP)
+    assert count_recommendations(conn, PROJECT) == (3, 3)
+
+
+def test_a_non_413_client_error_is_not_swallowed_by_the_shrink_logic(conn):
+    many_users(conn, n=5)
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        push_recommendations(conn, make_client(lambda r: httpx.Response(400, json={"message": "bad"})), PROJECT,
+                             sleep=NO_SLEEP)
+    assert exc.value.response.status_code == 400

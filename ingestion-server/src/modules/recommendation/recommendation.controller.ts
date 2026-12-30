@@ -26,7 +26,7 @@ import {
 import { JwtAuthGuard } from '../../utils/jwt-auth.guard';
 
 @ApiTags('Recommendations')
-@Controller('api/recommendations')
+@Controller('recommendations')
 @UseGuards(JwtAuthGuard)
 export class RecommendationController {
   constructor(private readonly recommendationService: RecommendationService) {}

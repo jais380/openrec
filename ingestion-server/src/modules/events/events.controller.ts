@@ -14,7 +14,7 @@ import {
 import { InteractionEventService } from './events.service';
 
 @ApiTags('Interaction Event')
-@Controller('api/events')
+@Controller('events')
 //@UseGuards(JwtAuthGuard)
 export class InteractionEventController {
   constructor(private readonly eventService: InteractionEventService) {}

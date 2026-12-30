@@ -23,7 +23,7 @@ import {
 import { JwtAuthGuard } from '../../utils/jwt-auth.guard';
 import { AuthenticatedRequest } from '../../utils/jwt.strategy';
 
-@Controller('api/auth')
+@Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 

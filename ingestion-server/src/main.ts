@@ -9,7 +9,8 @@ import {
   SwaggerModule,
 } from '@nestjs/swagger';
 import * as fs from 'fs';
-import { Response } from 'express';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import type { Request, Response } from 'express';
 
 function getAllowedCorsOrigin() {
   const configuredOrigins = (process.env.CORS_ORIGINS ?? '')
@@ -51,7 +52,7 @@ async function bootstrap() {
     // Don't exit immediately, let the app try to recover
   });
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const operationIdCounts = new Map<string, number>();
   const options: SwaggerDocumentOptions = {
     operationIdFactory: (_: string, methodKey: string) => {
@@ -61,6 +62,28 @@ async function bootstrap() {
       return nextCount === 1 ? baseId : `${baseId}${nextCount}`;
     },
   };
+
+  app.useBodyParser('json', { limit: '1mb' });
+
+  app.enableCors({
+    origin: (requestOrigin, callback) => {
+      if (!requestOrigin) {
+        callback(null, true);
+        return;
+      }
+
+      const allowedOrigins = getAllowedCorsOrigin();
+      if (allowedOrigins.includes(requestOrigin) || isLoopbackOrigin(requestOrigin)) {
+        callback(null, true);
+        return;
+      }
+
+      callback(null, false);
+    },
+    credentials: true,
+    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+    allowedHeaders: 'Content-Type, Accept, Authorization',
+  });
 
   const config = new DocumentBuilder()
     .addServer('http://localhost:4002', 'Local Ingestion Server')
@@ -74,8 +97,15 @@ async function bootstrap() {
   }
   SwaggerModule.setup('docs', app, document);
 
-  app.getHttpAdapter().get('/openapi.json', (_, res: Response) => {
-    res.type('application/json').send(JSON.stringify(document));
+
+  app
+    .getHttpAdapter()
+    .getInstance()
+    .get('/openapi.json', (_request: Request, res: Response) => {
+      res.type('application/json').send(JSON.stringify(document));
+  });
+  app.setGlobalPrefix('api', {
+    exclude: ['docs', 'openapi.json'],
   });
   app.useGlobalInterceptors(
     new ClassSerializerInterceptor(app.get(Reflector), {
@@ -83,31 +113,6 @@ async function bootstrap() {
       excludePrefixes: ['__', '$'],
     }),
   );
-  app.enableCors({
-    origin: (
-      requestOrgin: string,
-      callback: (err: null, bool: boolean) => void,
-    ) => {
-      if (!requestOrgin) {
-        callback(null, true);
-        return;
-      }
-
-      const allowedOrigins = getAllowedCorsOrigin();
-      if (
-        allowedOrigins.includes(requestOrgin) ||
-        isLoopbackOrigin(requestOrgin)
-      ) {
-        callback(null, true);
-        return;
-      }
-
-      callback(null, false);
-    },
-    credentials: true,
-    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    allowedHeaders: 'Content-Type, Accept, Authorization',
-  });
 
   await app.listen(Number.parseInt(process.env.PORT ?? '4002'));
 

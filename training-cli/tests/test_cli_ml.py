@@ -100,3 +100,34 @@ def test_prepare_error_explains_why_everything_was_dropped(db_path, conn):
     result = run("prepare", "--project-id", PROJECT, "--db-path", str(db_path))
     assert result.exit_code == 1
     assert "Unknown event types: like" in result.output and "--weights like=3" in result.output
+
+
+def trained(seeded):
+    result = run("train", "--project-id", PROJECT, "--db-path", seeded, "--n-factors", "3", "--n-epochs", "60")
+    assert result.exit_code == 0, result.output
+
+
+def test_push_failure_shows_what_the_server_said(seeded, monkeypatch):
+    trained(seeded)
+    handler = lambda r: httpx.Response(400, json={"message": ["recommendations.0.projectId must be a UUID"]})  # noqa: E731
+    monkeypatch.setattr("openrec_cli_package.ml_commands.get_client",
+                        lambda url: httpx.Client(transport=httpx.MockTransport(handler), base_url=url))
+    result = run("push", "--project-id", PROJECT, "--db-path", seeded)
+    assert result.exit_code == 1
+    assert "400" in result.output and "must be a UUID" in result.output and "Progress is saved" in result.output
+
+
+def test_push_recovers_from_a_413_and_accepts_a_payload_cap(seeded, monkeypatch):
+    trained(seeded)
+    sizes = []
+    def handler(request):
+        sizes.append(len(request.content))
+        if len(request.content) > 3_000:
+            return httpx.Response(413)
+        return httpx.Response(200, json={"data": {"upserted": len(json.loads(request.content)["recommendations"])}})
+    monkeypatch.setattr("openrec_cli_package.ml_commands.get_client",
+                        lambda url: httpx.Client(transport=httpx.MockTransport(handler), base_url=url))
+    result = run("push", "--project-id", PROJECT, "--db-path", seeded, "--max-payload-kb", "1000")
+    assert result.exit_code == 0, result.output
+    assert "Pushed 20 recommendations" in result.output
+    assert max(s for s in sizes[-3:]) <= 3_000                      # settled on sizes the server accepts

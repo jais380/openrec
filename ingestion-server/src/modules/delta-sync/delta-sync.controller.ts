@@ -7,7 +7,7 @@ import { InteractionEventResponse } from '../events/events.dto';
 import { JwtAuthGuard } from '../../utils/jwt-auth.guard';
 
 @ApiTags('Delta Sync')
-@Controller('api/sync')
+@Controller('sync')
 @UseGuards(JwtAuthGuard)
 export class DeltaSyncController {
   constructor(private readonly syncService: DeltaSyncService) {}

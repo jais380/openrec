@@ -221,7 +221,8 @@ Useful options (run any command with `--help` for the full list):
 | `--min-user N`, `--min-item N` | `prepare`, `train` | Drop users/items with fewer ratings than N |
 | `--n-factors N`, `--n-epochs N` | `train` | SVD size and training length (use more epochs on small data) |
 | `--relevance-threshold X` | `train` | Rating a held-out item needs to count as "relevant" for precision/recall |
-| `--batch-size N` | `push` | Users per request (max 500) |
+| `--batch-size N` | `push` | Max users per request (max 500) |
+| `--max-payload-kb N` | `push` | Max request size in kB (default 80; servers often cap JSON bodies at 100 kB) |
 
 Example session (output shortened):
 
@@ -280,7 +281,7 @@ Rationale and alternatives: [ADR-009](./docs/adr/adr-009-implicit-feedback-mappi
 
 ### 4. Push: resumable delivery
 
-Recommendations are sent in batches of up to 500 users to `POST /api/recommendations/bulk`. A batch is marked as delivered only after the server confirmed it, and the server upserts on `(projectId, userId)`, so a repeated batch is harmless. Users whose list did not change since the last successful push are skipped. See [ADR-010](./docs/adr/adr-010-stage-checkpointing-and-resumable-push.md).
+Recommendations are sent in batches of up to 500 users (and at most 80 kB per request by default, because servers commonly cap JSON bodies at 100 kB) to `POST /api/recommendations/bulk`. A batch is marked as delivered only after the server confirmed it, and the server upserts on `(projectId, userId)`, so a repeated batch is harmless. Users whose list did not change since the last successful push are skipped. See [ADR-010](./docs/adr/adr-010-stage-checkpointing-and-resumable-push.md).
 
 ### What happens when things go wrong
 
@@ -292,6 +293,7 @@ Recommendations are sent in batches of up to 500 users to `POST /api/recommendat
 | Crash or Ctrl+C during sync | The current page rolls back; the cursor is unchanged; re-run resumes |
 | Crash or power cut during training | Previous recommendations stay intact; `openrec status` reports the run as interrupted; re-run `train` |
 | Connection lost during push | Delivered batches stay marked; re-run `push` sends only the rest |
+| Server answers 413 (request too large) | `push` halves its batch size and carries on; requests are also capped by size up front |
 | Event delivered twice | Ignored by primary key |
 | Event belonging to another project | Sync aborts before anything is written |
 
@@ -317,7 +319,7 @@ Recommendations are sent in batches of up to 500 users to `POST /api/recommendat
 | `POST /api/recommendations/bulk` | Store generated recommendations (up to 500 users per request) | JWT |
 | `GET /api/recommendations/:userId` | Serve recommendations to client apps | JWT |
 
-Bulk recommendation body:
+`projectId` must be a valid UUID. Bulk recommendation body:
 
 ```json
 {
