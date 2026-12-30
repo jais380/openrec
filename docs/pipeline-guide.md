@@ -160,7 +160,7 @@ Next: openrec push --project-id 3fa85f64-…
 ### `push`: upload recommendations
 
 ```bash
-uv run openrec push --project-id <id> [--batch-size 500] [--server-url URL]
+uv run openrec push --project-id <id> [--batch-size 500] [--max-payload-kb 80] [--server-url URL]
 ```
 
 ```text
@@ -174,6 +174,8 @@ Nothing to push: all 20 recommendations are already on the server.
 ```
 
 If the connection dies halfway, the batches already delivered stay marked. Run `push` again and it sends only the rest.
+
+**Request size:** servers limit how big a JSON request may be (NestJS/Express default: 100 kB). `push` keeps each request under `--max-payload-kb` (default 80 kB), so 2,000 users with 10 scored items each go out in about a dozen requests. If a server still answers `413`, `push` halves the batch, tells you, and carries on. If you raise the server's limit, you can raise `--max-payload-kb` to send fewer, larger requests.
 
 ### `status`: where do things stand?
 
@@ -291,7 +293,7 @@ The example numbers above come from tiny synthetic data built to have obvious ta
 | Ctrl+C or crash during `sync` | Pages already saved are kept; the current page was rolled back | Run `sync` again |
 | Power cut during `train` | Old recommendations are untouched; `status` says INTERRUPTED | Run `train` again |
 | Connection lost during `push` | Delivered batches are marked; the rest are not | Run `push` again |
-| `push` fails with a validation error (400/422) | Nothing for that batch was marked | Fix the cause (see below), run `push` again |
+| `push` fails with a validation error (400/422) | Nothing for that batch was marked | Read the server's message in the error, fix the cause (see below), run `push` again |
 | Not sure what state you are in | | Run `status` |
 
 ### Common messages
@@ -308,6 +310,12 @@ Some events survived cleaning but filters (`--min-user`, `--min-item`) removed e
 
 **`No interactions found for project …`**
 Wrong `--project-id`, or you have not synced. Run `sync`, and check you are in the same folder as your `openrec.db` (or pass `--db-path`).
+
+**`400 Bad Request … recommendations.0.projectId: Invalid UUID`**
+The server requires the project id to be a UUID, so a made-up id like `demo` is rejected at `push` time. Use a UUID everywhere, including when you seed demo data: `--project-id 3fa85f64-5717-4562-b3fc-2c963f66afa6`. Nothing was marked as pushed, so re-train under the UUID project and push again.
+
+**`413 Payload Too Large`**
+A request was bigger than the server's body limit. Current versions shrink the batch automatically. If you see "rejected a single recommendation … (413)", raise the server's limit (in NestJS: `app.useBodyParser('json', { limit: '1mb' })`; behind nginx also raise `client_max_body_size`).
 
 **`No local recommendations. Run 'openrec train' first.`**
 `push` has nothing to send yet.
@@ -337,7 +345,7 @@ Normal. A few events are re-sent at each page boundary and ignored as duplicates
 
 ---
 
-## 10. Glossary
+## 9. Glossary
 
 * **Cursor:** a bookmark ("I have read events up to this timestamp") saved locally between syncs.
 * **Delta sync:** downloading only what changed since the cursor.

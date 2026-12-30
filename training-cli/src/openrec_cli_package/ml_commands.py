@@ -22,7 +22,7 @@ from openrec_cli_package.prepare import (
     prepare as run_prepare,
     write_sample,
 )
-from openrec_cli_package.push import MAX_BATCH, PushError, push_recommendations
+from openrec_cli_package.push import DEFAULT_MAX_PAYLOAD_BYTES, MAX_BATCH, PushError, push_recommendations
 from openrec_cli_package.store import (
     count_recommendations,
     describe_run,
@@ -38,6 +38,15 @@ HANDLED_ERRORS = (NoDataError, PushError, ValueError, httpx.HTTPError)
 # The `sync` command lives in cli.py; register() stores it here so `run` can call it
 # (and so tests can replace it without touching the network).
 _HOOKS: dict[str, Optional[Callable]] = {"sync": None}
+
+
+def _describe(exc: Exception) -> str:
+    """Short, useful text for an error; for HTTP errors include what the SERVER said."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        body = " ".join(exc.response.text.split())[:300]
+        text = f"{exc.response.status_code} {exc.response.reason_phrase} from {exc.request.url.path}"
+        return f"{text}: {body}" if body else text
+    return str(exc)
 
 
 def _fail(message: str) -> typer.Exit:
@@ -113,7 +122,7 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
                 ratings, report = run_prepare(conn, project_id, weights=_parse_weights(weights),
                                               min_user=min_user, min_item=min_item)
         except HANDLED_ERRORS as exc:
-            raise _fail(str(exc))
+            raise _fail(_describe(exc))
         _print_report(report)
         if sample_out:
             typer.echo(f"Sample written to {write_sample(ratings, sample_out)}")
@@ -144,7 +153,7 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
                 result = train_project(conn, project_id, cfg, on_stage=on_stage,
                                        on_progress=on_progress, on_ranking_start=on_ranking_start)
         except HANDLED_ERRORS as exc:
-            raise _fail(str(exc))
+            raise _fail(_describe(exc))
         finally:
             close_bar()
 
@@ -185,11 +194,12 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
                               weights=tuple(_parse_weights(weights).items()), skip_eval=skip_eval,
                               relevance_threshold=relevance_threshold)
         except ValueError as exc:
-            raise _fail(str(exc))
+            raise _fail(_describe(exc))
         _do_train(project_id, db_path, cfg)
 
     # --------------------------------------------------------------------- push
-    def _do_push(project_id: str, db_path: str, server_url: str, batch_size: int) -> None:
+    def _do_push(project_id: str, db_path: str, server_url: str, batch_size: int,
+                 max_payload_kb: int = DEFAULT_MAX_PAYLOAD_BYTES // 1000) -> None:
         run_id = new_run_id()
         bar = None
         try:
@@ -209,7 +219,8 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
                            dynamic_ncols=True, disable=None, file=sys.stderr)
                 try:
                     result = push_recommendations(conn, client, project_id, batch_size=batch_size,
-                                                  on_batch=bar.update)
+                                                  max_payload_bytes=max_payload_kb * 1000,
+                                                  on_batch=bar.update, on_notice=bar.write)
                 except BaseException as exc:
                     log_stage(conn, run_id, "push", "failed", {"error": repr(exc)})
                     raise
@@ -217,7 +228,7 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
                     client.close()
                 log_stage(conn, run_id, "push", "completed", result)
         except HANDLED_ERRORS as exc:
-            raise _fail(f"{exc}\nProgress is saved; run 'openrec push' again to resume.")
+            raise _fail(f"{_describe(exc)}\nProgress is saved; run 'openrec push' again to resume.")
         finally:
             if bar is not None:
                 bar.close()
@@ -230,10 +241,12 @@ def register(app: typer.Typer, sync_fn: Optional[Callable] = None) -> None:
         project_id: str = typer.Option(..., help="Project to push"),
         db_path: str = db_opt(),
         server_url: str = typer.Option("http://127.0.0.1:4002", envvar="OPENREC_SERVER_URL"),
-        batch_size: int = typer.Option(MAX_BATCH, min=1, max=MAX_BATCH, help="Users per request"),
+        batch_size: int = typer.Option(MAX_BATCH, min=1, max=MAX_BATCH, help="Max users per request"),
+        max_payload_kb: int = typer.Option(DEFAULT_MAX_PAYLOAD_BYTES // 1000, min=1,
+                                           help="Max request size in kB (servers often cap JSON bodies at 100 kB)"),
     ):
         """Push locally stored recommendations to the server (resumable)."""
-        _do_push(project_id, db_path, server_url, batch_size)
+        _do_push(project_id, db_path, server_url, batch_size, max_payload_kb)
 
     # ------------------------------------------------------------------- status
     @app.command("status")
