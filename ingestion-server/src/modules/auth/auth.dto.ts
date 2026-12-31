@@ -49,11 +49,10 @@ export class RegisterDTO implements RegisterType {
   confirmPassword!: string;
 }
 
-export const loginSchema = z
-  .object({
-    email: z.string().trim().toLowerCase().pipe(z.email()),
-    password: z.string().trim(),
-  })
+export const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  password: z.string().trim(),
+});
 
 type LoginType = z.infer<typeof loginSchema>;
 
