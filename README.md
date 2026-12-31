@@ -10,7 +10,7 @@
 [![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-4169E1?logo=postgresql)](https://www.postgresql.org/)
 [![SQLite](https://img.shields.io/badge/Local_Cache-SQLite3-003B57?logo=sqlite)](https://www.sqlite.org/)
 
-> **Status: early release.** The full pipeline works end to end: live event ingestion, authenticated delta sync, data preparation, model training with evaluation, and a resumable push of recommendations back to the server. Per-epoch training checkpoints, a published benchmark, and CLI-based key management are still to come. See [Project Status](#project-status).
+> **Status: early release.** The full pipeline works end to end: live event ingestion, authenticated delta sync, data preparation, model training with evaluation, and a resumable push of recommendations back to the server. Per-epoch training checkpoints and a published benchmark are still to come. See [Project Status](#project-status).
 >
 > **New here?** Read the [Pipeline Guide](./docs/pipeline-guide.md): a plain-language walkthrough of every command, what it prints, and what to do when something goes wrong.
 
@@ -71,7 +71,7 @@ The CLI never touches the production database. All access goes through authentic
 
 | Component | Status |
 | --- | --- |
-| Typer CLI: `init`, `sync`, `prepare`, `train`, `push`, `status`, `run` | Done |
+| Typer CLI: `init`, `sync`, `prepare`, `train`, `push`, `status`, `run`, `regenerate-credentials` | Done |
 | SQLite schema (`interactions`, `sync_state`, `recommendations`, `checkpoint_logs`) | Done |
 | Delta sync engine: cursor, idempotent upserts, atomic page commits | Done |
 | HTTP resilience: retry with exponential backoff and jitter, automatic token refresh | Done |
@@ -83,7 +83,7 @@ The CLI never touches the production database. All access goes through authentic
 | Atomic result swap, stage checkpoints, interrupted-run detection | Done |
 | Resumable, idempotent push that skips unchanged lists | Done |
 | Automated tests (pytest, `httpx.MockTransport`) | Done |
-| CLI login and API key/secret regeneration | Planned |
+| API key/secret regeneration from the CLI (`regenerate-credentials`, signs in with your account email and password) | Done |
 | Per-epoch training checkpoints | Planned |
 | MovieLens benchmark and network/power-failure test report | In progress (data loaders included) |
 
@@ -115,10 +115,10 @@ openrec/
 │   └── package.json
 ├── training-cli/                  # Python CLI (managed with uv)
 │   ├── src/openrec_cli_package/
-│   │   ├── cli.py                 # Typer app: init, sync (+ registers the commands below)
+│   │   ├── cli.py                 # Typer app: init, sync, regenerate-credentials (+ registers the commands below)
 │   │   ├── ml_commands.py         # prepare, train, push, status, run
 │   │   ├── db.py                  # SQLite connection and core schema
-│   │   ├── http.py                # Auth, token refresh, retry/backoff
+│   │   ├── http.py                # Auth, credential regeneration, token refresh, retry/backoff
 │   │   ├── sync.py                # Delta sync engine
 │   │   ├── prepare.py             # Events -> cleaned user-item ratings
 │   │   ├── train.py               # Evaluation, SVD/KNN training, top-N recommendations
@@ -174,7 +174,7 @@ uv run openrec --help
 uv run openrec run --project-id <your-project-uuid>      # sync -> train -> push in one go
 ```
 
-On the first run with no saved credentials, the CLI prompts for a username, email and password, registers an account on the server, and stores the issued API key and secret in `training-cli/.env`. Later runs exchange them for a short-lived token automatically.
+On the first run with no saved credentials, the CLI prompts for a username, email and password, registers an account on the server, and stores the issued API key and secret in `training-cli/.env`. Later runs exchange them for a short-lived token automatically, so everyday commands never ask you to log in. If you lose or leak your credentials, run `uv run openrec regenerate-credentials`, which signs in with your account email and password and saves a new pair (see [Managing your credentials](#managing-your-credentials)).
 
 Prefer to go step by step, or want to try it without a server? See the [Pipeline Guide](./docs/pipeline-guide.md).
 
@@ -185,7 +185,7 @@ Prefer to go step by step, or want to try it without a server? See the [Pipeline
 | `OPENREC_SERVER_URL` | `http://127.0.0.1:4002` | Ingestion server base URL |
 | `OPENREC_DB_PATH` | `openrec.db` | Local SQLite file |
 | `OPENREC_SYNC_LIMIT` | `500` | Events per page (maximum 500) |
-| `OPENREC_API_KEY`, `OPENREC_API_SECRET` | none | Credentials, written to `.env` on first-run registration |
+| `OPENREC_API_KEY`, `OPENREC_API_SECRET` | none | Credentials, written to `.env` on first-run registration and by `regenerate-credentials` |
 
 Command-line flags override environment variables, which override defaults. Never commit your `.env` file.
 
@@ -209,6 +209,7 @@ cd ingestion-server && pnpm run test
 | `openrec push --project-id <id>` | Send stored recommendations to the server in resumable batches |
 | `openrec status --project-id <id>` | Show sync position, stored recommendations, and the last pipeline run |
 | `openrec run --project-id <id>` | `sync`, then `train`, then `push` |
+| `openrec regenerate-credentials` | Sign in with your account email and password, get a new API key and secret, and save them to your `.env` |
 
 Useful options (run any command with `--help` for the full list):
 
@@ -245,6 +246,24 @@ Nothing to push: all 20 recommendations are already on the server.
 ```
 
 Running `sync` again re-fetches only the few events sitting on the cursor boundary and inserts nothing new (`new=0`), and running `push` again sends nothing: both commands are idempotent.
+
+### Managing your credentials
+
+Everyday commands (`sync`, `train`, `push`, `run`) authenticate with an **API key and secret** saved in `.env`. The CLI exchanges them for a short-lived token whenever it needs one and renews that token itself, so you never log in to run them.
+
+To replace the key and secret, for example because they leaked or were lost:
+
+```bash
+uv run openrec regenerate-credentials
+```
+
+The command asks for your **account email and password** (the password is not echoed), signs in, requests a new key and secret from the server, and saves them to `.env`, with a short progress bar along the way.
+
+* Because it signs in with your account, it works even if the old key and secret are lost or no longer valid.
+* A wrong email or password prints the server's message and changes nothing.
+* The new credentials are written to the `.env` in the folder you run the command from, and the last line prints the exact path. Run it from your `training-cli` folder; from anywhere else it creates a new `.env` there.
+* Update any other machine, script or CI job that stores the old credentials.
+* Never commit `.env`.
 
 ---
 
@@ -313,7 +332,9 @@ Recommendations are sent in batches of up to 500 users (and at most 80 kB per re
 | Method and path | Purpose | Auth |
 | --- | --- | --- |
 | `POST /api/auth/register` | Create an account and receive an API key and secret | none |
+| `POST /api/auth/login` | Exchange account email and password for a short-lived JWT | none |
 | `POST /api/auth/token` | Exchange `x-api-key` and `x-api-secret` headers for a short-lived JWT | API key and secret |
+| `POST /api/auth/keys/regenerate` | Issue a new API key and secret for the account | JWT |
 | `POST /api/events` | Ingest single or batched interaction events | JWT |
 | `GET /api/sync/delta` | Incremental interaction logs (`projectId`, `modifiedSince`, `limit`) | JWT |
 | `POST /api/recommendations/bulk` | Store generated recommendations (up to 500 users per request) | JWT |

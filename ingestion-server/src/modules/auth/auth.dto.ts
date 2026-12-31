@@ -49,6 +49,31 @@ export class RegisterDTO implements RegisterType {
   confirmPassword!: string;
 }
 
+export const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  password: z.string().trim(),
+});
+
+type LoginType = z.infer<typeof loginSchema>;
+
+export class LoginDTO implements LoginType {
+  @ApiProperty({
+    required: true,
+    type: 'string',
+    description: 'Email of the user',
+    example: 'example@gmail.com',
+  })
+  email!: string;
+
+  @ApiProperty({
+    required: true,
+    type: 'string',
+    description: 'Password of the user',
+    example: '12345',
+  })
+  password!: string;
+}
+
 export const generateTokenSchema = z.object({
   apiKey: z.string().trim(),
   apiSecret: z.string().trim(),

@@ -20,7 +20,10 @@ def create_or_update_env(key: str, secret: str) -> None:
     os.environ["OPENREC_API_SECRET"] = secret
 
 def get_client(base_url: str) -> httpx.Client:
-    url = base_url.rstrip("/")
+    if base_url.endswith("/"):
+        url = base_url[:-1]
+    else:
+        url = base_url
 
     fetched_token = get_token(url)
 
@@ -32,8 +35,8 @@ def get_client(base_url: str) -> httpx.Client:
 
 def get_token(base_url: str) -> str:
     with httpx.Client(base_url=base_url, timeout=timeout) as client:
-        api_key = os.environ.get("OPENREC_API_KEY")        # no try/except: it turned every real
-        api_secret = os.environ.get("OPENREC_API_SECRET")  # error into a bare `Exception`
+        api_key = os.environ.get("OPENREC_API_KEY")
+        api_secret = os.environ.get("OPENREC_API_SECRET")
         if api_key is None or api_secret is None:
             data = register_user(client)
             api_key, api_secret = data["apiKey"], data["apiSecret"]
@@ -57,6 +60,37 @@ def register_user(client: httpx.Client) -> dict:
     result = resp.json()
 
     return result["data"]
+
+def prompt_login() -> tuple[str, str]:
+    email = input("email: ")
+    password = getpass.getpass("password: ")
+    return email, password
+
+def login(base_url: str, email: str, password: str) -> httpx.Client:
+    with httpx.Client(base_url=base_url, timeout=timeout) as client:
+        resp = client.post("/api/auth/login", data={"email": email, "password": password})
+        resp.raise_for_status()
+        token = resp.json()["data"]["token"]
+    return httpx.Client(base_url=base_url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
+
+def request_regeneration(client: httpx.Client) -> tuple[str, str, str]:
+    resp = client.post("/api/auth/keys/regenerate")
+    resp.raise_for_status()
+    result = resp.json()
+    data = result["data"]
+    return data["apiKey"], data["apiSecret"], result["message"]
+
+def regenerate(client: httpx.Client) -> str:
+    api_key, api_secret, message = request_regeneration(client)
+    create_or_update_env(api_key, api_secret)
+    return message
+
+def describe_http_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        body = " ".join(exc.response.text.split())[:300]
+        text = f"{exc.response.status_code} {exc.response.reason_phrase} from {exc.request.url.path}"
+        return f"{text}: {body}" if body else text
+    return str(exc)
 
 def generate_token(client: httpx.Client, api_key: str, api_secret: str) -> dict:
     resp = client.post("/api/auth/token", headers={

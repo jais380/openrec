@@ -7,7 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { User } from 'src/entities/users.entity';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
-import { GenerateTokenDTO, RegisterDTO } from './auth.dto';
+import { GenerateTokenDTO, LoginDTO, RegisterDTO } from './auth.dto';
 import {
   compareData,
   generateApiCredentials,
@@ -71,6 +71,27 @@ export class AuthService {
     };
   }
 
+  async login(dto: LoginDTO) {
+    const { email, password } = dto;
+
+    const user = await this.user.findOneBy({ email });
+    if (!user) {
+      throw new BadRequestException('Invalid Credentials');
+    }
+
+    const isMatch = await compareData(password, user.passwordHash);
+    if (!isMatch) {
+      throw new BadRequestException('Invalid Credentials');
+    }
+
+    const token = this.jwtService.sign({ id: user.id });
+
+    return {
+      message: 'Token Generated Successfully',
+      data: { token },
+    };
+  }
+
   async generateToken(dto: GenerateTokenDTO) {
     const { apiKey, apiSecret } = dto;
 
@@ -109,7 +130,7 @@ export class AuthService {
     await this.user.save(user);
 
     return {
-      message: 'Keys Regenerated Successfully',
+      message: 'Credentials Regenerated Successfully',
       warning:
         'Api Secret is shown only once - it is not saved in the database',
       data: { apiKey, apiSecret },

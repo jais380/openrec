@@ -16,6 +16,8 @@ import { ZodValidationPipe } from '../../utils/zod.validation';
 import { AuthService } from './auth.service';
 import {
   GenerateTokenResponseDTO,
+  LoginDTO,
+  loginSchema,
   RegisterDTO,
   RegisterResponseDTO,
   registerSchema,
@@ -41,6 +43,22 @@ export class AuthController {
   })
   async register(@Body() dto: RegisterDTO) {
     return await this.authService.register(dto);
+  }
+
+  @Post('login')
+  @UsePipes(new ZodValidationPipe(loginSchema))
+  @ApiOperation({
+    summary: 'Login user with email and password',
+  })
+  @ApiOkResponse({
+    description: 'User Logged In Successfully',
+    type: RegisterResponseDTO,
+  })
+  @ApiBadRequestResponse({
+    description: 'Bad Request',
+  })
+  async login(@Body() dto: LoginDTO) {
+    return await this.authService.login(dto);
   }
 
   @Post('token')
@@ -72,7 +90,7 @@ export class AuthController {
     summary: 'Regenerate APIKEY and APISECRET',
   })
   @ApiOkResponse({
-    description: 'Keys Regenerated Successfully',
+    description: 'Credentials Regenerated Successfully',
     type: RegisterResponseDTO,
   })
   @ApiBadRequestResponse({
