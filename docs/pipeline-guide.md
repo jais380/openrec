@@ -55,7 +55,7 @@ uv run openrec run --project-id <your-project-uuid>       # sync -> train -> pus
 uv run openrec status --project-id <your-project-uuid>    # check the result
 ```
 
-**First run only:** the CLI has no credentials yet, so it asks for a username, email and password, registers an account, and saves the API key and secret into `training-cli/.env`. After that it logs in automatically and renews its short-lived token whenever it expires.
+**First run only:** the CLI has no credentials yet, so it asks for a username, email and password, registers an account, and saves the API key and secret into `training-cli/.env`. After that it signs in automatically and renews its short-lived token whenever it expires, so everyday commands never ask you to log in. To replace your credentials later (for example if they are lost), see `regenerate-credentials` in section 4, which signs in with your account email and password.
 
 ### Try it without a server
 
@@ -198,6 +198,31 @@ uv run openrec run --project-id <id> [--limit 500] [--top-n 10] [--algo svd] [--
 
 Does `sync`, then `train`, then `push`. It only exposes a few options; when you are tuning the model, run `train` on its own.
 
+### `regenerate-credentials`: get a new API key and secret
+
+```bash
+uv run openrec regenerate-credentials [--server-url URL]
+```
+
+```text
+email: you@example.com
+password:
+Done                         ██████████████████████████████████████████████████████ 3/3
+✔ <the confirmation message your server returns>
+New API key and secret saved to C:\path\to\training-cli\.env
+```
+
+Use it when your key or secret leaked, was lost, or you want to rotate it. You sign in with your **account email and password** (the password is not shown as you type). A three-step progress bar then shows *Signing in*, *Requesting new credentials* and *Saving to .env*, and the new `OPENREC_API_KEY` and `OPENREC_API_SECRET` replace the old ones in your `.env`.
+
+Everyday commands do not log in: they use the saved key and secret and renew their short-lived token automatically. This is the one command that uses your account password instead, so it still works when the saved credentials are lost or no longer valid.
+
+Things to know:
+
+* **Run it from the folder that contains your `.env`** (normally `training-cli`). The new credentials go to the `.env` in the current folder, and the last line prints the exact path. From any other folder it creates a new `.env` there.
+* **A wrong email or password** prints the server's message (for example `Invalid Credentials`) and changes nothing.
+* **Update every other place that stores the old pair** (another machine, a scheduled job, CI).
+* The command name uses a hyphen: `regenerate-credentials`.
+
 ---
 
 ## 5. What each stage does, and why
@@ -323,8 +348,14 @@ A request was bigger than the server's body limit. Current versions shrink the b
 **Asked to register again on a later run**
 The CLI did not find your saved key. Run commands from the folder that contains `.env`, or set `OPENREC_API_KEY` and `OPENREC_API_SECRET`.
 
+**`regenerate-credentials` fails with `400 Bad Request … Invalid Credentials`**
+The account email or password is wrong. Nothing was changed.
+
+**A new `.env` appeared in the wrong folder**
+`regenerate-credentials` saves to the `.env` in the folder where you ran it. Copy the two values into your project's `.env`, delete the stray file, and next time run it from the project folder.
+
 **`Sync failed: … 401`**
-Credentials rejected. If you regenerated your key on the server, update `.env`.
+Credentials rejected, for example because they were regenerated on another machine. Run the command from the folder that contains your `.env`. Then either copy the current key and secret into this machine's `.env`, or run `uv run openrec regenerate-credentials`, which signs in with your account email and password and saves a fresh pair.
 
 **Precision/recall near zero**
 Check `--relevance-threshold` (section 6), whether you have enough data, and that small datasets use more epochs and fewer factors (`--n-factors 5 --n-epochs 100`).
@@ -360,4 +391,5 @@ Normal. A few events are re-sent at each page boundary and ignored as duplicates
 * **Cold start:** a new user or item with no history, which the model cannot personalise for yet.
 * **Upsert:** insert, or update if it already exists.
 * **Transaction:** a group of database changes that all happen or none do.
+* **API key and secret:** your long-lived credentials, stored in `.env`. The CLI exchanges them for a short-lived token whenever it talks to the server.
 * **ADR:** Architecture Decision Record, a short document explaining one design decision and its alternatives.
