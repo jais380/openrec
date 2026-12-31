@@ -44,9 +44,7 @@ describe('DeltaSyncService', () => {
   }
 
   async function setupTestData() {
-    const validEvents = [];
-
-    const event = {
+    const baseEvent = {
       projectId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
       userId: 'user',
       itemId: 'item-42',
@@ -54,22 +52,15 @@ describe('DeltaSyncService', () => {
       interactionValue: 1,
     };
 
-    for (let i = 0; i < 10; i++) {
-      validEvents.push({
-        ...event,
+    const results = Array.from({ length: 10 }, (_, i) =>
+      eventRepo.create({
+        projectId: baseEvent.projectId,
         userId: `user-${i}`,
-      });
-    }
-
-    const results = validEvents.map((e) => {
-      return eventRepo.create({
-        projectId: e.projectId,
-        userId: e.userId,
-        itemId: e.itemId,
-        eventType: e.eventType,
-        interactionValue: e.interactionValue,
-      });
-    });
+        itemId: baseEvent.itemId,
+        eventType: baseEvent.eventType,
+        interactionValue: baseEvent.interactionValue,
+      }),
+    );
 
     await eventRepo.save(results);
   }

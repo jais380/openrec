@@ -22,7 +22,8 @@ describe('CreateInteractionEventSchema', () => {
   });
 
   it('rejects when required field is missing', () => {
-    const { userId, ...remainingFields } = validEvent;
+    const remainingFields = { ...validEvent };
+    delete (remainingFields as Partial<typeof validEvent>).userId;
 
     const result = createInteractionEventSchema.safeParse(remainingFields);
     expect(result.success).toBe(false);

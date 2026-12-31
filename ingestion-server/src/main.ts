@@ -40,6 +40,33 @@ function getCommitHash(): string | null {
   }
 }
 
+function formatRejectionReason(reason: unknown): string {
+  if (reason instanceof Error) {
+    return reason.stack ?? reason.message;
+  }
+  if (typeof reason === 'string') {
+    return reason;
+  }
+  if (
+    typeof reason === 'number' ||
+    typeof reason === 'boolean' ||
+    typeof reason === 'bigint'
+  ) {
+    return `${reason}`;
+  }
+  if (reason === null) {
+    return 'null';
+  }
+  if (reason === undefined) {
+    return 'undefined';
+  }
+  try {
+    return JSON.stringify(reason) ?? '[Unserializable Object]';
+  } catch {
+    return '[Unserializable Object]';
+  }
+}
+
 async function bootstrap() {
   // Add uncaught exception handlers to prevent crashes
   process.on('uncaughtException', (error) => {
@@ -48,7 +75,11 @@ async function bootstrap() {
   });
 
   process.on('unhandledRejection', (reason) => {
-    Logger.error('Unhandled Rejection', String(reason), 'Bootstrap');
+    Logger.error(
+      'Unhandled Rejection',
+      formatRejectionReason(reason),
+      'Bootstrap',
+    );
     // Don't exit immediately, let the app try to recover
   });
 
@@ -73,7 +104,10 @@ async function bootstrap() {
       }
 
       const allowedOrigins = getAllowedCorsOrigin();
-      if (allowedOrigins.includes(requestOrigin) || isLoopbackOrigin(requestOrigin)) {
+      if (
+        allowedOrigins.includes(requestOrigin) ||
+        isLoopbackOrigin(requestOrigin)
+      ) {
         callback(null, true);
         return;
       }
@@ -97,13 +131,12 @@ async function bootstrap() {
   }
   SwaggerModule.setup('docs', app, document);
 
-
   app
     .getHttpAdapter()
     .getInstance()
     .get('/openapi.json', (_request: Request, res: Response) => {
       res.type('application/json').send(JSON.stringify(document));
-  });
+    });
   app.setGlobalPrefix('api', {
     exclude: ['docs', 'openapi.json'],
   });
